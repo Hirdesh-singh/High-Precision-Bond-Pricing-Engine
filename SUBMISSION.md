@@ -1,6 +1,6 @@
 # Submission Header: Problem 1 - High-Precision Bond Pricing Engine
 - **Candidate Name:** Hirdesh Singh
-- **Institution & Roll Identifier:** [Your College Name | Your Roll Number]
+- **Institution & Roll Identifier:** VIT Bhopal| 23BCE10272
 - **GitHub Repository Link:** https://github.com/Hirdesh-singh/High-Precision-Bond-Pricing-Engine.git
 - **Target Commit Hash:** `b6400bc7aeaf8e3ecdf1aacf40e7316eb119c073`
 
