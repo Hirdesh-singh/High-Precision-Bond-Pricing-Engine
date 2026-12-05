@@ -65,7 +65,12 @@ def _build_pricer_pool(pool_size: int, seed: int) -> list[BondPricer]:
     return pool
 
 
-def _measure_memory_delta(pool: list[BondPricer], yields: list[float]) -> tuple[float, float]:
+def _measure_memory_delta(
+    pool: list[BondPricer],
+    yields: list[float],
+    *,
+    use_jit: bool = False,
+) -> tuple[float, float]:
     """Measure current and peak memory delta (in KiB) for a pricing batch."""
     gc.collect()
     tracemalloc.start()
@@ -73,7 +78,11 @@ def _measure_memory_delta(pool: list[BondPricer], yields: list[float]) -> tuple[
         base_current, _ = tracemalloc.get_traced_memory()
         sink = 0.0
         for pricer, y in zip(pool, yields, strict=True):
-            metrics = pricer.calculate_price_metrics(y)
+            metrics = (
+                pricer.calculate_price_metrics_jit(y)
+                if use_jit
+                else pricer.calculate_price_metrics(y)
+            )
             sink += metrics.dirty_price
         _ = sink
         current_bytes, peak_bytes = tracemalloc.get_traced_memory()
@@ -89,6 +98,7 @@ def run_benchmark(
     *,
     pool_size: int = 1_000,
     seed: int = 42,
+    use_jit: bool = False,
 ) -> BenchmarkResult:
     """Execute ``iterations`` randomized bond valuations and compute latency/memory stats."""
     if iterations <= 0:
@@ -104,21 +114,32 @@ def run_benchmark(
         for _ in range(iterations)
     ]
 
-    # Warmup pass to stabilize interpreter and NumPy dispatch overhead.
+    # Warmup pass to stabilize interpreter, NumPy, and Numba JIT dispatch overhead.
     for pricer, y in schedule_pairs[: min(1_000, iterations)]:
-        pricer.calculate_price_metrics(y)
+        if use_jit:
+            pricer.calculate_price_metrics_jit(y)
+        else:
+            pricer.calculate_price_metrics(y)
 
     latencies_ns = np.empty(iterations, dtype=np.int64)
     perf_ns = time.perf_counter_ns
     sink = 0.0
 
     batch_start_ns = perf_ns()
-    for idx, (pricer, y) in enumerate(schedule_pairs):
-        t0 = perf_ns()
-        metrics = pricer.calculate_price_metrics(y)
-        t1 = perf_ns()
-        latencies_ns[idx] = t1 - t0
-        sink += metrics.dirty_price
+    if use_jit:
+        for idx, (pricer, y) in enumerate(schedule_pairs):
+            t0 = perf_ns()
+            metrics = pricer.calculate_price_metrics_jit(y)
+            t1 = perf_ns()
+            latencies_ns[idx] = t1 - t0
+            sink += metrics.dirty_price
+    else:
+        for idx, (pricer, y) in enumerate(schedule_pairs):
+            t0 = perf_ns()
+            metrics = pricer.calculate_price_metrics(y)
+            t1 = perf_ns()
+            latencies_ns[idx] = t1 - t0
+            sink += metrics.dirty_price
     batch_end_ns = perf_ns()
     _ = sink
 
@@ -130,7 +151,9 @@ def run_benchmark(
     mean_us = float(np.mean(latencies_us))
 
     mem_yields = [rng.uniform(-0.03, 0.25) for _ in range(len(pool))]
-    current_delta_kb, peak_delta_kb = _measure_memory_delta(pool, mem_yields)
+    current_delta_kb, peak_delta_kb = _measure_memory_delta(
+        pool, mem_yields, use_jit=use_jit
+    )
 
     return BenchmarkResult(
         iterations=iterations,
@@ -146,11 +169,30 @@ def run_benchmark(
     )
 
 
-def format_benchmark_report(result: BenchmarkResult) -> str:
+def run_jit_benchmark(
+    iterations: int = 50_000,
+    *,
+    pool_size: int = 1_000,
+    seed: int = 42,
+) -> BenchmarkResult:
+    """Execute ``iterations`` randomized bond valuations using the Numba JIT kernel."""
+    return run_benchmark(
+        iterations=iterations,
+        pool_size=pool_size,
+        seed=seed,
+        use_jit=True,
+    )
+
+
+def format_benchmark_report(
+    result: BenchmarkResult,
+    *,
+    title: str = "BOND PRICING ENGINE BENCHMARK REPORT",
+) -> str:
     """Format a BenchmarkResult into a structured ASCII table."""
     lines = [
         "=" * 64,
-        "BOND PRICING ENGINE BENCHMARK REPORT",
+        title,
         "=" * 64,
         f"{'Iterations':<30}: {result.iterations:,}",
         f"{'Total Elapsed Time':<30}: {result.total_elapsed_s:.4f} s",
@@ -172,9 +214,17 @@ def format_benchmark_report(result: BenchmarkResult) -> str:
 
 
 def main() -> None:
-    """Run the standalone benchmark and print results."""
-    result = run_benchmark()
-    print(format_benchmark_report(result))
+    """Run both standard and JIT-accelerated benchmarks and print results."""
+    std_result = run_benchmark()
+    print(format_benchmark_report(std_result))
+    print()
+    jit_result = run_jit_benchmark()
+    print(
+        format_benchmark_report(
+            jit_result,
+            title="BOND PRICING ENGINE JIT-ACCELERATED BENCHMARK REPORT",
+        )
+    )
 
 
 if __name__ == "__main__":

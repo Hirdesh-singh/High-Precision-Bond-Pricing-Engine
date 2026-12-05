@@ -10,6 +10,18 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import brentq
 
+try:
+    from numba import njit
+
+    HAS_NUMBA = True
+except ImportError:  # pragma: no cover
+    HAS_NUMBA = False
+
+    def njit(*args: object, **kwargs: object):  # type: ignore[no-redef]
+        if len(args) == 1 and callable(args[0]) and not kwargs:
+            return args[0]
+        return lambda func: func
+
 from src.cashflow import BondTermSheet, CashFlow, CashFlowEngine
 from src.conventions import DayCountCalculator
 
@@ -27,8 +39,61 @@ class PriceMetrics:
     dv01: float
 
 
+@njit(cache=True)
+def _jit_dirty_price(
+    cash_flows: NDArray[np.float64],
+    periods: NDArray[np.float64],
+    frequency: float,
+    yield_rate: float,
+) -> float:
+    log_scale = math.log1p(yield_rate / frequency)
+    total = 0.0
+    for i in range(cash_flows.shape[0]):
+        total += cash_flows[i] * math.exp(-periods[i] * log_scale)
+    return total
+
+
+@njit(cache=True)
+def _jit_price_metrics(
+    cash_flows: NDArray[np.float64],
+    year_fractions: NDArray[np.float64],
+    periods: NDArray[np.float64],
+    frequency: float,
+    yield_rate: float,
+    accrued_interest: float,
+) -> tuple[float, float, float, float, float, float]:
+    scale = 1.0 + yield_rate / frequency
+    log_scale = math.log1p(yield_rate / frequency)
+    inv_freq = 1.0 / frequency
+
+    dirty_price = 0.0
+    weighted_t = 0.0
+    weighted_t2 = 0.0
+
+    for i in range(cash_flows.shape[0]):
+        t = year_fractions[i]
+        pv = cash_flows[i] * math.exp(-periods[i] * log_scale)
+        dirty_price += pv
+        weighted_t += t * pv
+        weighted_t2 += t * (t + inv_freq) * pv
+
+    clean_price = dirty_price - accrued_interest
+    macaulay_duration = weighted_t / dirty_price
+    modified_duration = macaulay_duration / scale
+    convexity = weighted_t2 / (dirty_price * scale * scale)
+    dv01 = modified_duration * dirty_price * 1e-4
+    return (
+        dirty_price,
+        clean_price,
+        macaulay_duration,
+        modified_duration,
+        convexity,
+        dv01,
+    )
+
+
 class BondPricer:
-    """High-precision fixed-rate bond pricer with vectorized cash flow discounting."""
+    """High-precision fixed-rate bond pricer with vectorized and Numba JIT kernels."""
 
     def __init__(
         self,
@@ -81,6 +146,18 @@ class BondPricer:
         pv = self._discounted_cash_flows(yield_rate)
         return float(np.sum(pv))
 
+    def calculate_dirty_price_jit(self, yield_rate: float) -> float:
+        """Compute dirty (full) price using the Numba JIT-compiled kernel."""
+        self._validate_yield(yield_rate)
+        return float(
+            _jit_dirty_price(
+                self._cash_flows,
+                self._periods,
+                float(self._frequency),
+                float(yield_rate),
+            )
+        )
+
     def calculate_clean_price(self, yield_rate: float) -> float:
         """Compute clean (flat) price as ``dirty_price - accrued_interest``."""
         return self.calculate_dirty_price(yield_rate) - self._accrued_interest
@@ -129,18 +206,39 @@ class BondPricer:
             dv01=dv01,
         )
 
+    def calculate_price_metrics_jit(self, yield_rate: float) -> PriceMetrics:
+        """Compute full valuation and risk metrics via the Numba JIT-compiled kernel."""
+        self._validate_yield(yield_rate)
+        dirty, clean, mac_dur, mod_dur, conv, dv01 = _jit_price_metrics(
+            self._cash_flows,
+            self._year_fractions,
+            self._periods,
+            float(self._frequency),
+            float(yield_rate),
+            float(self._accrued_interest),
+        )
+        return PriceMetrics(
+            dirty_price=float(dirty),
+            clean_price=float(clean),
+            accrued_interest=self._accrued_interest,
+            macaulay_duration=float(mac_dur),
+            modified_duration=float(mod_dur),
+            convexity=float(conv),
+            dv01=float(dv01),
+        )
+
     def solve_ytm(
         self,
         target_dirty_price: float,
         *,
         tol: float = 1e-12,
         max_iter: int = 50,
-        yield_bounds: tuple[float, float] = (-0.05, 1.50),
+        yield_bounds: tuple[float, float] = (-0.05, 2.05),
     ) -> float:
         """Solve for annualized Yield-to-Maturity given ``target_dirty_price``.
 
         Uses bracket-safeguarded Newton-Raphson for quadratic convergence with
-        Brent's method fallback across extreme yield ranges (e.g. -0.05 to 1.50).
+        Brent's method fallback across extreme yield ranges (e.g. -0.05 to 2.00+).
         """
         if not math.isfinite(target_dirty_price) or target_dirty_price <= 0.0:
             raise ValueError(
@@ -150,16 +248,16 @@ class BondPricer:
             raise ValueError(f"tol must be finite and > 0, got {tol}")
 
         low, high = self._establish_bracket(target_dirty_price, yield_bounds, tol)
+        price_tol = tol * target_dirty_price
 
         f_low = self.calculate_dirty_price(low) - target_dirty_price
-        if abs(f_low) <= tol * max(1.0, target_dirty_price):
+        if abs(f_low) <= price_tol:
             return float(low)
         f_high = self.calculate_dirty_price(high) - target_dirty_price
-        if abs(f_high) <= tol * max(1.0, target_dirty_price):
+        if abs(f_high) <= price_tol:
             return float(high)
 
         y = self._initial_yield_guess(target_dirty_price, low, high)
-        price_tol = tol * max(1.0, target_dirty_price)
         prev_abs_err = float("inf")
 
         for iteration in range(max_iter):
@@ -183,9 +281,7 @@ class BondPricer:
             if not (low < y_next < high):
                 break
 
-            if abs(y_next - y) <= tol * max(1.0, abs(y_next)) and abs_err <= 1e-9 * max(
-                1.0, target_dirty_price
-            ):
+            if abs(y_next - y) <= tol * max(1.0, abs(y_next)) and abs_err <= 1e-9 * target_dirty_price:
                 return float(y_next)
 
             if iteration >= 10 and abs_err > 0.9 * prev_abs_err:
@@ -279,7 +375,7 @@ class BondPricer:
                 f"Lower yield bound ({low}) must exceed -coupon_frequency ({-self._frequency})"
             )
 
-        price_tol = tol * max(1.0, target_dirty_price)
+        price_tol = tol * target_dirty_price
 
         # Expand lower bound if target price exceeds P(low)
         min_domain = -float(self._frequency) + 1e-6

@@ -1,116 +1,66 @@
 # High-Precision Bond Pricing Engine (Yubi Engineering Campus Challenge)
 
-Deterministic, high-throughput fixed-income bond pricing engine supporting institutional day-count conventions (`30/360 US (ISDA)`, `Actual/Actual (ICMA)`, `Actual/360`), fractional compounding, accrued interest calculation, analytical price-elasticity metrics (Macaulay Duration, Modified Duration, Convexity, DV01), and a Brent-safeguarded Newton-Raphson Yield-to-Maturity (YTM) solver.
+Deterministic, institutional-grade fixed-income valuation, irregular stub scheduling (ICMA Rule 251), microstructural price elasticity of demand modeling, and Brent-safeguarded Newton-Raphson YTM solving powered by vectorized NumPy and optional Numba JIT kernels.
 
 ---
 
-## Single-Command Execution
+## One-Command Execution
 
 ### Local Run
 ```bash
-python -m pip install -r requirements.txt
 python main.py
 ```
 
-### Invariant & Unit Tests
+### Invariant & Fuzz Test Run
 ```bash
-python -m pytest tests/test_invariants.py -v
+python -m pytest tests/ -v
 ```
 
-Run the full test suite (`99` tests):
+### Docker Build & Run
 ```bash
-python -m pytest
-```
-
-### Docker Execution
-```bash
-docker build -t yubi-bond-engine .
-docker run --rm yubi-bond-engine
+docker build -t yubi-bond-engine . && docker run --rm yubi-bond-engine
 ```
 
 ---
 
-## Directory Layout
+## Directory Schema
 
 ```text
 yubi-challenge-bond-engine/
-├── main.py                     # One-command sample valuation & 50,000-iteration benchmark CLI
-├── Dockerfile                  # Production python:3.11-slim container
-├── .dockerignore               # Container build exclusions
-├── requirements.txt            # Pinned minimum dependencies (numpy, scipy, pytest)
-├── pytest.ini                  # Pytest configuration and pythonpath
-├── README.md                   # Project overview, execution commands, and output preview
-├── SUBMISSION.md               # 8-section Yubi engineering challenge submission report
+├── main.py                              # Sample valuation, Short First stub, elasticity & 50k benchmark CLI
+├── Dockerfile                           # Production python:3.11-slim container
+├── .dockerignore                        # Container build exclusions
+├── .gitignore                           # Repository ignore rules
+├── requirements.txt                     # Pinned floor dependencies (numpy, scipy, pytest, hypothesis, numba)
+├── pytest.ini                           # Pytest configuration and pythonpath
+├── README.md                            # Project overview, execution commands, and verified metrics
+├── SUBMISSION.md                        # 8-section Yubi engineering challenge submission writeup
 ├── src/
-│   ├── __init__.py             # Public package exports
-│   ├── conventions.py          # DayCountConvention & DayCountCalculator
-│   ├── cashflow.py             # BondTermSheet, CashFlow, & CashFlowEngine
-│   ├── pricer.py               # BondPricer, PriceMetrics, & Newton-Brent YTM solver
-│   └── benchmark.py            # Throughput, latency percentile, & tracemalloc suite
+│   ├── __init__.py                      # Public package exports
+│   ├── conventions.py                   # DayCountConvention & DayCountCalculator (30/360 US ISDA, ACT/ACT ICMA, ACT/360)
+│   ├── cashflow.py                      # BondTermSheet & CashFlowEngine (regular + Short/Long First stubs)
+│   ├── elasticity.py                    # PriceElasticityEngine (arc elasticity, Kyle sqrt impact, clearing price)
+│   ├── pricer.py                        # BondPricer, PriceMetrics, Numba JIT (w/ fallback), & Newton-Brent solver
+│   └── benchmark.py                     # Standard & JIT 50,000-iteration throughput, latency, & tracemalloc suite
 └── tests/
-    ├── test_conventions.py     # Day-count rules, leap years, and EOM adjustments
-    ├── test_cashflow.py        # Schedule generation, short stubs, and accrued interest
-    ├── test_pricer.py          # Fractional compounding, extreme YTM (-0.05..1.50), sensitivities
-    └── test_invariants.py      # 5 core mathematical & accounting invariants (33 tests)
+    ├── test_conventions.py              # Day-count rules, leap years, and EOM adjustments
+    ├── test_cashflow.py                 # Schedule generation, short stubs, and accrued interest
+    ├── test_pricer.py                   # Fractional compounding, extreme YTM (-0.05..1.50), sensitivities
+    ├── test_invariants.py               # Core mathematical & accounting invariants (33 tests)
+    ├── test_elasticity_and_stubs.py     # PriceElasticityEngine, ICMA Rule 251 stubs, & JIT parity
+    └── test_adversarial_fuzz.py         # Hypothesis fuzzing (-2%..+200%, 1m..100y, stubs, leap/weekend rolls)
 ```
 
 ---
 
-## Output Preview (`python main.py`)
+## Empirical Benchmark Summary (50,000 Iterations)
 
-```text
-========================================================================================
-HIGH-PRECISION BOND PRICING ENGINE - SAMPLE PROFILE EVALUATIONS
-========================================================================================
+Measured on Windows x86_64 (`Python 3.13.3`) via `python main.py`:
 
-[Bullet 10Y Treasury]
-----------------------------------------------------------------------------------------
-  Day-Count Convention : Actual/Actual (ICMA)     Freq: 2x/yr  Coupon: 4.25%
-  Issue -> Maturity    : 2024-05-15 -> 2034-05-15   Settlement: 2026-08-17
-  Active Coupon Period : 2026-05-15 -> 2026-11-15   Accrual: 94 days (yf=0.255435)
-  Dirty Price          :  1004.283250   Clean Price:   993.427272   Accrued:  10.855978
-  Macaulay Duration    :   6.604882 yr  Modified Dur:   6.464284 yr
-  Convexity            :  49.498229      DV01        :   0.649197
-  Target YTM           :   4.3500%     Solved YTM  :   4.3500%   (|err|=6.94e-18)
+| Engine Mode | Throughput (bonds/sec) | Mean (µs) | p50 (µs) | p90 (µs) | p99 (µs) | p99.9 (µs) | Peak Memory Delta |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Vectorized NumPy** | 116,666.16 | 8.31 | 7.80 | 8.70 | 16.50 | 79.40 | 8.77 KiB |
+| **Numba JIT (`@njit`)** | 464,821.39 | 1.93 | 1.70 | 2.30 | 3.20 | 27.00 | 1.77 KiB |
 
-[Corporate Semi-Annual]
-----------------------------------------------------------------------------------------
-  Day-Count Convention : 30/360 US (ISDA)         Freq: 2x/yr  Coupon: 5.50%
-  Issue -> Maturity    : 2023-03-01 -> 2030-03-01   Settlement: 2026-06-15
-  Active Coupon Period : 2026-03-01 -> 2026-09-01   Accrual: 104 days (yf=0.288889)
-  Dirty Price          :  1024.133213   Clean Price:  1008.244324   Accrued:  15.888889
-  Macaulay Duration    :   3.357700 yr  Modified Dur:   3.271815 yr
-  Convexity            :  13.032022      DV01        :   0.335077
-  Target YTM           :   5.2500%     Solved YTM  :   5.2500%   (|err|=1.32e-16)
-
-[High-Yield Quarterly]
-----------------------------------------------------------------------------------------
-  Day-Count Convention : Actual/360               Freq: 4x/yr  Coupon: 9.25%
-  Issue -> Maturity    : 2024-01-15 -> 2029-01-15   Settlement: 2026-05-20
-  Active Coupon Period : 2026-04-15 -> 2026-07-15   Accrual: 35 days (yf=0.097222)
-  Dirty Price          :   979.841772   Clean Price:   970.848716   Accrued:   8.993056
-  Macaulay Duration    :   2.391948 yr  Modified Dur:   2.330765 yr
-  Convexity            :   6.438696      DV01        :   0.228378
-  Target YTM           :  10.5000%     Solved YTM  :  10.5000%   (|err|=1.94e-15)
-
-========================================================================================
-
-================================================================
-BOND PRICING ENGINE BENCHMARK REPORT
-================================================================
-Iterations                    : 50,000
-Total Elapsed Time            : 0.4421 s
-Throughput                    : 113,084.66 bonds/sec
-----------------------------------------------------------------
-Latency Percentiles (microseconds)
-  Mean                        :     8.60 us
-  p50                         :     7.80 us
-  p90                         :     8.80 us
-  p99                         :    17.60 us
-  p99.9                       :   136.10 us
-----------------------------------------------------------------
-Memory Footprint Delta (tracemalloc)
-  Current Delta               :     1.25 KiB
-  Peak Delta                  :     8.77 KiB
-================================================================
-```
+- **Automated Verification (`python -m pytest tests/ -v`):** `114 passed in 4.98s` (deterministic unit, invariant, stub, elasticity, and Hypothesis fuzz tests).
+- **YTM Recovery Precision:** `|err| <= 1.94e-15` across Bullet 10Y Treasury, Corporate Semi-Annual, High-Yield Quarterly, and Short First Stub profiles.
