@@ -2,7 +2,7 @@
 - **Candidate Name:** Hirdesh Singh
 - **Institution & Roll Identifier:** VIT Bhopal | 23BCE10272
 - **GitHub Repository Link:** https://github.com/Hirdesh-singh/High-Precision-Bond-Pricing-Engine.git
-- **Target Commit Hash:** `8ecabfd08da0a78cde179966d8b1c5de62837199`
+- **Target Commit Hash:** 5dacf1277dddb27f647c9136713bbd7b610c9c15
 
 ## 1. Problem Definition
 Institutional fixed-income platforms require absolute numerical determinism across international market conventions. Variations in day-count fractions, fractional compounding, and stub periods compound into material balance-sheet errors. This engine provides a deterministic, high-throughput fixed-income pricing framework supporting global day-count conventions (`Actual/Actual (ICMA)`, `30/360 US (ISDA)`, `Actual/360`), irregular stub cash flow generation, dynamic price elasticity of demand analytics, first- and second-order risk metrics (Duration, Convexity, DV01), and a safeguarded YTM root solver.
